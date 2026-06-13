@@ -1,0 +1,24 @@
+client
+proto {{ openvpn_proto }}
+explicit-exit-notify 1
+remote {{ openvpn_client_connection_host }} {{ openvpn_client_connection_port }} 
+dev tun
+daemon
+resolv-retry infinite
+keepalive 6 36
+tun-mtu 1400
+mssfix 1360
+log-append /var/log/openvpn.log
+script-security 2
+;up /etc/openvpn/update-resolv-conf
+;down /etc/openvpn/update-resolv-conf
+nobind							
+remote-cert-tls	server				
+ca     {{ openvpn_dir }}/{{ inventory_hostname }}/ca.crt
+cert   {{ openvpn_dir }}/{{ inventory_hostname }}/{{ item.username }}.crt
+key    {{ openvpn_dir }}/{{ inventory_hostname }}/{{ item.username }}.key
+cipher AES-256-GCM
+
+{% if openvpn_tls_push %}
+tls-auth	{{ openvpn_dir }}/{{ inventory_hostname }}/tls-auth.key 1		
+{% endif %}

@@ -1,0 +1,263 @@
+---
+- name: Install openvpn
+  package:
+    name: "{{ item }}"
+    state: present
+  with_items:
+    - openvpn
+    - easy-rsa
+
+- name: Check if openvpn keys directory exists
+  stat:
+    path: "{{ openvpn_keydir }}"
+  register: openvpn_keys_dir
+
+- name: Recreate CA dir and keys on server when keydir does NOT exist
+  when: openvpn_type == 'server' and not openvpn_keys_dir.stat.exists
+  block:
+    - name: "Remove CA directory"
+      become: True
+      file:
+        state: absent
+        path: "{{ openvpn_keydir }}"
+
+    - name: "Create CA dir"
+      become: True
+      command: make-cadir {{ openvpn_keydir }}
+
+    - name: Customize CA variable configuration
+      lineinfile:
+        dest: "{{ openvpn_keydir }}/vars"
+        regexp: "^#{{ item.property | regex_escape() }}"
+        line: "{{ item.property }} {{ item.value }}"
+      with_items:
+        - { property: 'set_var EASYRSA_REQ_NAME', value: '"server"' }
+        - { property: 'set_var EASYRSA_REQ_COUNTRY', value: '"RU"' }
+        - { property: 'set_var EASYRSA_REQ_PROVINCE', value: '"CA"' }
+        - { property: 'set_var EASYRSA_REQ_CITY', value: '"SF"' }
+        - { property: 'set_var EASYRSA_REQ_ORG', value: '"MT"' }
+        - { property: 'set_var EASYRSA_REQ_EMAIL', value: '"nomail@example.com"' }
+        - { property: 'set_var EASYRSA_REQ_OU', value: '"MT"' }
+        - { property: 'set_var EASYRSA_REQ_CONFIG', value: '{{ openvpn_keydir }}/openssl-1.0.0.cnf' }
+        - { property: 'set_var EASYRSA_REQ_DIR', value: '{{ openvpn_keydir }}' }
+
+    - name: Build the certificate authority # noqa risky-shell-pipe
+      shell: >
+        ./easyrsa init-pki;
+        yes "" | ./easyrsa build-ca nopass;
+      args:
+        chdir: "{{ openvpn_keydir }}"
+        executable: /bin/bash
+
+    - name: Build server certificate
+      shell: >
+        ./easyrsa build-server-full {{ openvpn_server_name }} nopass
+      args:
+        chdir: "{{ openvpn_keydir }}"
+        executable: /bin/bash
+
+    - name: Build Diffie-Hellman parameters # noqa risky-shell-pipe
+      become: True
+      shell: >
+        yes "" | ./easyrsa gen-dh;
+      args:
+        creates: "{{ openvpn_keydir }}/pki/dh.pem"
+        chdir: "{{ openvpn_keydir }}"
+        executable: /bin/bash
+
+    - name: "Download easytls"
+      ansible.builtin.get_url:
+        url: https://raw.githubusercontent.com/TinCanTech/easy-tls/master/easytls
+        dest: "{{ openvpn_keydir }}/easytls"
+        mode: 755
+
+    - name: Initialise Easy-TLS and create TLS-AUTH and TLS-CRYPT keys
+      become: True
+      shell: >
+        ./easytls init-tls;
+        ./easytls build-tls-auth;
+        ./easytls build-tls-crypt;
+        ./easytls build-tls-crypt-v2-server {{ openvpn_server_name }};
+      args:
+        chdir: "{{ openvpn_keydir }}"
+        executable: /bin/bash
+
+- name: Copy scripts
+  when: openvpn_type == 'server'
+  copy:
+    src: "files/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    mode: "0755"
+    owner: root
+    group: root
+  with_items:
+    - openvpn-add-mobile-ovpn-config
+
+- name: Initialise Easy-TLS and create TLS-AUTH and TLS-CRYPT keys for clients
+  when: openvpn_type == 'server'
+  shell: >
+    ./easyrsa build-client-full {{ item.username }} nopass;
+    ./easytls build-tls-crypt-v2-client {{ openvpn_server_name }} {{ item.username }};
+  args:
+    chdir: "{{ openvpn_keydir }}"
+    executable: /bin/bash
+    creates: "{{ openvpn_keydir }}/pki/issued/{{ item.username }}.crt"
+  with_items:
+    - "{{ openvpn_clients }}"
+
+- name: OpenVPN - Transfer server template
+  template:
+    src: server.conf.j2
+    dest: /etc/openvpn/server.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart server openvpn
+  when: openvpn_type == 'server'
+
+- name: OpenVPN - CCD - Create CCD
+  file:
+    path: "{{ openvpn_ccd_dir }}"
+    mode: "0755"
+    owner: root
+    group: root
+    state: directory
+  notify: Reload server openvpn
+  when: openvpn_type == 'server'
+
+#################### OPENVPN CLIENT FILES to GZIP
+- name: Prepare GZIP on server
+  when: openvpn_type == 'server'
+  block:
+    - name: Create client files dirs
+      command: mkdir -p {{ openvpn_client_files }}/{{ item.username }}/{{ openvpn_server_name }}
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: Template client.conf.j2
+      template:
+        src: client.conf.j2
+        dest: "{{ openvpn_client_files }}/{{ item.username }}/{{ openvpn_server_name }}.conf"
+        mode: "0644"
+        owner: root
+        group: root
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: Copy client crts
+      copy:
+        src: "{{ openvpn_keydir }}/pki/issued/{{ item.username }}.crt"
+        dest: "{{ openvpn_client_files }}/{{ item.username }}/{{ openvpn_server_name }}/{{ item.username }}.crt"
+        mode: "0644"
+        remote_src: yes
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: "Copy client CA crts"
+      copy:
+        src: "{{ openvpn_keydir }}/pki/ca.crt"
+        dest: "{{ openvpn_client_files }}/{{ item.username }}/{{ openvpn_server_name }}/ca.crt"
+        mode: "0644"
+        remote_src: yes
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: "Copy client keys"
+      copy:
+        src: "{{ openvpn_keydir }}/pki/private/{{ item.username }}.key"
+        dest: "{{ openvpn_client_files }}/{{ item.username }}/{{ openvpn_server_name }}/{{ item.username }}.key"
+        mode: "0600"
+        remote_src: yes
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: "Copy client TLS auth keys"
+      copy:
+        src: "{{ openvpn_keydir }}/pki/easytls/tls-auth.key"
+        dest: "{{ openvpn_client_files }}/{{ item.username }}/{{ openvpn_server_name }}/tls-auth.key"
+        mode: "0600"
+        remote_src: yes
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: Add mobile OVPN config too
+      shell: >
+        openvpn-add-mobile-ovpn-config {{ openvpn_client_files }}/{{ item.username }}/{{ openvpn_server_name }}.conf > /tmp/openvpn-add-mobile-ovpn-config.log 2>&1
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: Create gzip files for each client
+      shell: >
+        tar --remove-files -zcvf {{ item.username }}.tar.gz -C {{ item.username }} `ls -1 {{ item.username }}`;
+        chmod 0600 {{ item.username }}.tar.gz;
+      args:
+        chdir: "{{ openvpn_client_files }}"
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: Delete directory and its contents
+      file: { path: "{{ openvpn_client_files }}/{{ item.username }}", state: absent }
+      with_items: ["{{ openvpn_clients }}"]
+
+    - name: Download a GZIP files from remote machine to control node
+      fetch:
+        src: "{{ openvpn_client_files }}/{{ item.username }}.tar.gz"
+        dest: files/exchange/openvpn/
+        flat: yes
+      with_items: ["{{ openvpn_clients }}"]
+
+# ---------- OpenVPN Client side ---------
+- name: Upload certs and config from GZIP file to the openvpn client host
+  when: openvpn_type == 'client'
+  unarchive:
+    src: files/exchange/openvpn/{{ openvpn_client_name }}.tar.gz
+    dest: "{{ openvpn_dir }}"
+    remote_src: no
+    keep_newer: no
+    owner: root
+    group: root
+    mode: '0640'
+  notify: Restart client openvpn
+
+#################### END OPENVPN CLIENT FILES
+
+
+####### FIREWALL RULES
+# - name: Configuration IP forwarding
+#   become: true
+#   sysctl:
+#     name: net.ipv4.ip_forward
+#     value: 1
+#     state: present
+
+# - name: Add ufw before content
+#   become: true
+#   blockinfile:
+#     path: /etc/ufw/before.rules
+#     insertbefore: BOF
+#     content: |
+#       # NAT table rules
+#       *nat
+#       :POSTROUTING ACCEPT [0:0]
+#       -A POSTROUTING -s 172.22.22.0/24 -o eth0 -j MASQUERADE
+#       COMMIT
+
+# - name: Customize ufw forwarding policy
+#   become: true
+#   lineinfile:
+#     line: "DEFAULT_FORWARD_POLICY=\"ACCEPT\""
+#     path: "/etc/default/ufw"
+#     regexp: "^DEFAULT_FORWARD_POLICY=\"DROP\""
+
+# - name: Open ufw ports for openvpn and ssh
+#   become: true
+#   shell:  ufw allow openvpn && ufw allow OpenSSH
+
+# - name: Enable ufw
+#   become: true
+#   shell: ufw --force enable
+############## END FIREWALL RULES
+
+- name: Start client openvpn systemd service
+  when: openvpn_type == 'client'
+  systemd:
+    name: openvpn@{{ openvpn_server_name }}
+    state: started
+    daemon_reload: yes
+    enabled: yes
+
+# ################# CLIENT SPECIFIC LOGIC START ###############
+
+# ################# END CLIENT SPECIFIC ######################

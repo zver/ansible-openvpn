@@ -1,0 +1,49 @@
+#!/bin/bash -e
+# Добавляет к директории ovpn файл для подключения с мобильного устройства
+# Убираются некоторые параметры, добавляется маршрут через VPN по дефолту
+# Файлы ключей и сертификатов помещаются в этот же ovpn файл
+
+INPUT_CONF=$1
+
+function usage {
+    echo "$0 <input-conf-file>"
+}
+
+
+if [[ -z $INPUT_CONF ]]; then
+    usage
+    exit 0
+fi
+
+INPUT_CONF_DIR=`dirname $INPUT_CONF`
+
+cd $INPUT_CONF_DIR
+OVPN_FILENAME=${INPUT_CONF%.*}.ovpn
+sed -E -e '/^(ca|cert|key|log-append)[[:space:]]+/d' -e '/^daemon[[:space:]]?/d' $INPUT_CONF > $OVPN_FILENAME
+echo "redirect-gateway def1" >> $OVPN_FILENAME
+diff -Naur $INPUT_CONF $OVPN_FILENAME || true
+
+key_line=`egrep ^key $INPUT_CONF`
+path=${key_line##* }    # берём последнее поле
+SUBDIR_FULL=${path%/*}     # убираем имя файла
+SUBDIR=${SUBDIR_FULL##*/} # Убираем все с начала до названия субдиры
+file=${path##*/}        # убираем путь
+CLIENT_NAME=${file%.key}       # убираем расширение
+
+if [[ -n $SUBDIR ]]; then
+    echo "<ca>" >> $OVPN_FILENAME
+    cat $SUBDIR/ca.crt >> $OVPN_FILENAME
+    echo "</ca>" >> $OVPN_FILENAME
+    echo "<tls-auth>" >> $OVPN_FILENAME
+    cat $SUBDIR/tls-auth.key >> $OVPN_FILENAME
+    echo "</tls-auth>" >> $OVPN_FILENAME
+    echo "<key>" >> $OVPN_FILENAME
+    cat $SUBDIR/$CLIENT_NAME.key >> $OVPN_FILENAME
+    echo "</key>" >> $OVPN_FILENAME
+    echo "<cert>" >> $OVPN_FILENAME
+    cat $SUBDIR/$CLIENT_NAME.crt >> $OVPN_FILENAME
+    echo "</cert>" >> $OVPN_FILENAME
+else
+    echo "Empty SUBDIR var"
+    exit 1
+fi
