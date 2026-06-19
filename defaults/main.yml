@@ -1,0 +1,11 @@
+---
+openvpn_easyrsa_params:
+  - EASYRSA_REQ_NAME: server
+  - EASYRSA_REQ_COUNTRY: RU
+  - EASYRSA_REQ_PROVINCE: MSK
+  - EASYRSA_REQ_CITY: MSK
+  - EASYRSA_REQ_ORG: IT
+  - EASYRSA_REQ_EMAIL: nomail@example.com
+  - EASYRSA_REQ_OU: IT
+
+openvpn_make_mobile_configs: false

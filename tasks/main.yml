@@ -28,18 +28,20 @@
     - name: Customize CA variable configuration
       lineinfile:
         dest: "{{ openvpn_keydir }}/vars"
-        regexp: "^#{{ item.property | regex_escape() }}"
-        line: "{{ item.property }} {{ item.value }}"
-      with_items:
-        - { property: 'set_var EASYRSA_REQ_NAME', value: '"server"' }
-        - { property: 'set_var EASYRSA_REQ_COUNTRY', value: '"RU"' }
-        - { property: 'set_var EASYRSA_REQ_PROVINCE', value: '"CA"' }
-        - { property: 'set_var EASYRSA_REQ_CITY', value: '"SF"' }
-        - { property: 'set_var EASYRSA_REQ_ORG', value: '"MT"' }
-        - { property: 'set_var EASYRSA_REQ_EMAIL', value: '"nomail@example.com"' }
-        - { property: 'set_var EASYRSA_REQ_OU', value: '"MT"' }
-        - { property: 'set_var EASYRSA_REQ_CONFIG', value: '{{ openvpn_keydir }}/openssl-1.0.0.cnf' }
-        - { property: 'set_var EASYRSA_REQ_DIR', value: '{{ openvpn_keydir }}' }
+        regexp: "^#set_var {{ item.key | regex_escape() }}"
+        line: "set_var {{ item.key }} \"{{ item.value }}\""
+      loop: >-
+        {{
+          (
+            openvpn_easyrsa_params
+            |
+            combine({
+              'EASYRSA_REQ_CONFIG': openvpn_keydir ~ '/openssl-1.0.0.cnf',
+              'EASYRSA_REQ_DIR': openvpn_keydir
+            })
+          )
+          | dict2items
+        }}
 
     - name: Build the certificate authority # noqa risky-shell-pipe
       shell: >
@@ -52,6 +54,8 @@
     - name: Build server certificate
       shell: >
         ./easyrsa build-server-full {{ openvpn_server_name }} nopass
+      environment:
+        EASYRSA_BATCH: "1"
       args:
         chdir: "{{ openvpn_keydir }}"
         executable: /bin/bash
@@ -78,12 +82,14 @@
         ./easytls build-tls-auth;
         ./easytls build-tls-crypt;
         ./easytls build-tls-crypt-v2-server {{ openvpn_server_name }};
+      environment:
+        EASYRSA_BATCH: "1"
       args:
         chdir: "{{ openvpn_keydir }}"
         executable: /bin/bash
 
 - name: Copy scripts
-  when: openvpn_type == 'server'
+  when: openvpn_type == 'server' and openvpn_make_mobile_configs
   copy:
     src: "files/{{ item }}"
     dest: "/usr/local/bin/{{ item }}"
@@ -98,6 +104,8 @@
   shell: >
     ./easyrsa build-client-full {{ item.username }} nopass;
     ./easytls build-tls-crypt-v2-client {{ openvpn_server_name }} {{ item.username }};
+  environment:
+    EASYRSA_BATCH: "1"
   args:
     chdir: "{{ openvpn_keydir }}"
     executable: /bin/bash
@@ -175,6 +183,7 @@
       with_items: ["{{ openvpn_clients }}"]
 
     - name: Add mobile OVPN config too
+      when: openvpn_make_mobile_configs
       shell: >
         openvpn-add-mobile-ovpn-config {{ openvpn_client_files }}/{{ item.username }}/{{ openvpn_server_name }}.conf > /tmp/openvpn-add-mobile-ovpn-config.log 2>&1
       with_items: ["{{ openvpn_clients }}"]
