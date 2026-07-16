@@ -9,3 +9,4 @@ openvpn_easyrsa_params:
   - EASYRSA_REQ_OU: IT
 
 openvpn_make_mobile_configs: false
+openvpn_download_to_control_node: false

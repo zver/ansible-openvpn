@@ -201,6 +201,7 @@
       with_items: ["{{ openvpn_clients }}"]
 
     - name: Download a GZIP files from remote machine to control node
+      when: openvpn_download_to_control_node
       fetch:
         src: "{{ openvpn_client_files }}/{{ item.username }}.tar.gz"
         dest: files/exchange/openvpn/
