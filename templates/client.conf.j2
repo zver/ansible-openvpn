@@ -3,9 +3,11 @@ proto {{ openvpn_proto }}
 explicit-exit-notify 1
 remote {{ openvpn_client_connection_host }} {{ openvpn_client_connection_port }} 
 dev tun
-daemon
 resolv-retry infinite
 keepalive 6 36
+connect-retry 5 60
+persist-tun
+persist-key
 tun-mtu 1400
 mssfix 1360
 log-append /var/log/openvpn.log
