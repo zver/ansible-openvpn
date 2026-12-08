@@ -14,6 +14,7 @@ dev tun
 # push "route-gateway 10.200.0.1"
 server 172.22.22.0 255.255.255.0					
 topology subnet
+ifconfig-pool-persist ipp.txt
 
 # Instruct OpenVPN to neither reopen the tun device, 
 # nor generate new keying material whenever the tunnel is restarted. 
